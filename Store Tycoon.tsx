@@ -569,22 +569,33 @@ export default function App() {
     const spoilTimes = {};
     const isIllegal = {};
 
+    const allDefinitions = { ...BASE_ITEMS, ...PREMIUM_ITEMS, ...BLACK_MARKET_ITEMS };
+    let totalRetailValue = 0;
+
     gameState.inventory.forEach(i => {
       counts[i.name] = (counts[i.name] || 0) + 1;
       const daysLeft = i.expires - gameState.day;
-      if (!spoilTimes[i.name] || daysLeft < spoilTimes[i.name]) {
+      if (spoilTimes[i.name] === undefined || daysLeft < spoilTimes[i.name]) {
         spoilTimes[i.name] = daysLeft;
       }
       if (i.illegal) isIllegal[i.name] = true;
+
+      const def = allDefinitions[i.name];
+      if (def) {
+        const modded = Math.floor(def.sell * gameState.sellMod);
+        totalRetailValue += gameState.upgrades.express_delivery ? Math.floor(modded * 1.25) : modded;
+      }
     });
 
-    const allDefinitions = { ...BASE_ITEMS, ...PREMIUM_ITEMS, ...BLACK_MARKET_ITEMS };
+    const hasColdStorage = gameState.upgrades.refrigeration;
 
     return (
       <div className="bg-slate-800 rounded-xl p-4 shadow-lg border border-slate-700 h-full flex flex-col">
         <h2 className="text-lg font-bold mb-3 flex items-center justify-between shrink-0 uppercase tracking-tighter">
             <span>Inventory ({gameState.inventory.length})</span>
-            <span className="text-[10px] text-slate-500 uppercase tracking-widest font-bold">In Stock</span>
+            <span className="text-[10px] text-emerald-400/90 uppercase tracking-widest font-bold">
+                Est. {formatMoney(totalRetailValue)}
+            </span>
         </h2>
         <div className="flex-1 overflow-y-auto pr-2 space-y-2 custom-scrollbar">
             {Object.keys(counts).length === 0 ? (
@@ -593,7 +604,8 @@ export default function App() {
                 Object.keys(counts).map(key => {
                     const days = spoilTimes[key];
                     let statusColor = "text-emerald-400";
-                    if (days <= 2) statusColor = "text-red-400";
+                    if (hasColdStorage) statusColor = "text-cyan-400";
+                    else if (days <= 2) statusColor = "text-red-400";
                     else if (days <= 5) statusColor = "text-yellow-400";
 
                     return (
@@ -605,7 +617,7 @@ export default function App() {
                                         {key.replace('_', ' ').toUpperCase()}
                                     </div>
                                     <div className={`text-[10px] ${statusColor} flex items-center gap-1 font-semibold`}>
-                                        <Clock className="w-2.5 h-2.5"/> {days}d left
+                                        <Clock className="w-2.5 h-2.5"/> {hasColdStorage ? 'Cold Storage' : `${days}d left`}
                                     </div>
                                 </div>
                             </div>
@@ -625,6 +637,9 @@ export default function App() {
         const item = items[key];
         const currentPrice = type === 'illegal' ? item.buy : gameState.marketPrices[key];
         const basePrice = Math.floor(item.buy * gameState.buyMod);
+        const moddedSell = Math.floor(item.sell * gameState.sellMod);
+        const effectiveSell = gameState.upgrades.express_delivery ? Math.floor(moddedSell * 1.25) : moddedSell;
+        const unitProfit = effectiveSell - currentPrice;
 
         let trend = 'neutral';
         if (currentPrice > basePrice * 1.1) trend = 'up';
@@ -637,7 +652,10 @@ export default function App() {
                 <div>
                     <h4 className="font-bold text-slate-200 capitalize text-sm">{key.replace('_', ' ')}</h4>
                     <div className="text-xs font-bold text-slate-400">
-                        Sells for: <span className="text-emerald-400 font-black ml-1">${Math.floor(item.sell * gameState.sellMod)}</span>
+                        Sells for: <span className="text-emerald-400 font-black ml-1">{formatMoney(effectiveSell)}</span>
+                    </div>
+                    <div className={`text-[10px] font-bold ${unitProfit >= 0 ? 'text-emerald-400/80' : 'text-red-400'}`}>
+                        Profit: {unitProfit >= 0 ? '+' : ''}{formatMoney(unitProfit)}/ea
                     </div>
                 </div>
             </div>
@@ -648,19 +666,24 @@ export default function App() {
                     {trend === 'down' && <TrendingUp className="w-4 h-4 text-emerald-500 rotate-180"/>}
                 </div>
                 {type === 'illegal' && <div className="text-[10px] text-red-400 font-bold uppercase">Risk: {item.risk * 100}%</div>}
-                <div className="flex gap-2 mt-2">
-                    <button 
-                        onClick={() => buyItem(key, type, 1)} 
-                        className="px-4 py-1.5 bg-slate-800 rounded-lg hover:bg-emerald-600 text-xs font-black shadow-lg transition-colors border border-slate-700 hover:border-emerald-400 active:scale-90"
-                    >
-                        BUY 1
-                    </button>
-                    <button 
-                        onClick={() => buyItem(key, type, 5)} 
-                        className="px-4 py-1.5 bg-slate-800 rounded-lg hover:bg-emerald-600 text-xs font-black shadow-lg transition-colors border border-slate-700 hover:border-emerald-400 active:scale-90"
-                    >
-                        BUY 5
-                    </button>
+                <div className="flex gap-1.5 mt-2 justify-end">
+                    {[1, 5, 10].map(qty => {
+                        const canAfford = gameState.money >= currentPrice * qty && !animatingSales;
+                        return (
+                            <button
+                                key={qty}
+                                disabled={!canAfford}
+                                onClick={() => buyItem(key, type, qty)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-black shadow-lg transition-colors border ${
+                                    canAfford
+                                    ? 'bg-slate-800 hover:bg-emerald-600 border-slate-700 hover:border-emerald-400 active:scale-90'
+                                    : 'bg-slate-800/40 text-slate-600 border-slate-700/40 cursor-not-allowed'
+                                }`}
+                            >
+                                BUY {qty}
+                            </button>
+                        );
+                    })}
                 </div>
             </div>
           </div>
@@ -751,7 +774,7 @@ export default function App() {
                         <span className="text-xl group-hover/btn:scale-110 transition-transform">{d.label.split(' ')[0]}</span>
                         <span className="text-lg tracking-tighter uppercase">{d.label.split(' ')[1]} {d.label.split(' ')[2]}</span>
                     </button>
-                    <div className="absolute left-full ml-6 top-1/2 -translate-y-1/2 w-72 p-6 bg-slate-900 border border-slate-800 rounded-3xl shadow-[0_0_50px_rgba(0,0,0,0.5)] hidden group-hover:block z-50 animate-in fade-in slide-in-from-left-4">
+                    <div className="xl:absolute xl:left-full xl:ml-6 xl:top-1/2 xl:-translate-y-1/2 xl:w-72 mt-2 xl:mt-0 w-full p-6 bg-slate-900 border border-slate-800 rounded-3xl shadow-[0_0_50px_rgba(0,0,0,0.5)] hidden group-hover:block z-50 animate-in fade-in slide-in-from-left-4">
                         <h4 className="font-black text-emerald-400 mb-4 flex items-center gap-2 text-sm uppercase tracking-widest">
                             <Info className="w-4 h-4"/> Game Rules
                         </h4>
@@ -825,7 +848,7 @@ export default function App() {
   const allUpgradesOwned = Object.values(gameState.upgrades).every(Boolean);
 
   return (
-    <div className="min-h-screen bg-slate-900 text-slate-200 font-sans p-4 md:p-6 overflow-hidden flex flex-col">
+    <div className="min-h-screen bg-slate-900 text-slate-200 font-sans p-4 md:p-6 overflow-y-auto lg:overflow-hidden flex flex-col">
       <header className="flex flex-col md:flex-row justify-between items-start md:items-center bg-slate-800 p-4 rounded-xl shadow-lg border border-slate-700 mb-4 gap-4 shrink-0">
         <div className="flex items-center gap-4">
             <div className="bg-indigo-500/20 p-3 rounded-lg">
@@ -847,12 +870,12 @@ export default function App() {
                 <div className="flex items-center gap-2">
                     <div className="text-2xl font-mono font-black text-emerald-400">{formatMoney(gameState.money)}</div>
                     {lastEarnings !== null && (
-                        <div key={`earn-${Date.now()}`} className="text-sm font-black text-green-400 animate-in fade-in slide-in-from-bottom duration-300 absolute -right-2 -top-2 bg-slate-800 border border-green-500/50 rounded px-1.5 z-20 shadow-lg">
+                        <div key={`earn-${lastEarnings}`} className="text-sm font-black text-green-400 animate-in fade-in slide-in-from-bottom duration-300 absolute -right-2 -top-2 bg-slate-800 border border-green-500/50 rounded px-1.5 z-20 shadow-lg">
                             +{formatMoney(lastEarnings)}
                         </div>
                     )}
                     {lastSpending !== null && (
-                        <div key={`spend-${Date.now()}`} className="text-sm font-black text-red-500 animate-in fade-in slide-in-from-top duration-300 absolute -right-2 -top-2 bg-slate-800 border border-red-500/50 rounded px-1.5 z-20 shadow-lg">
+                        <div key={`spend-${lastSpending}`} className="text-sm font-black text-red-500 animate-in fade-in slide-in-from-top duration-300 absolute -right-2 -top-2 bg-slate-800 border border-red-500/50 rounded px-1.5 z-20 shadow-lg">
                             -{formatMoney(lastSpending)}
                         </div>
                     )}
@@ -887,7 +910,8 @@ export default function App() {
 
             <button
                 onClick={nextDay}
-                className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white px-6 py-2 h-12 rounded-xl font-black transition-all shadow-lg shadow-indigo-900/20 ml-auto uppercase tracking-widest text-sm"
+                disabled={animatingSales}
+                className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-700 disabled:text-slate-500 disabled:cursor-not-allowed text-white px-6 py-2 h-12 rounded-xl font-black transition-all shadow-lg shadow-indigo-900/20 ml-auto uppercase tracking-widest text-sm"
             >
                 End Day <ChevronRight className="w-5 h-5"/>
             </button>
@@ -983,12 +1007,26 @@ export default function App() {
                                     <div ref={salesEndRef} />
                                 </div>
                             ) : (
-                                <div className="flex-1 flex flex-col items-center justify-center text-slate-700">
-                                    <div className="relative mb-8">
-                                        <Users className="w-24 h-24 opacity-10"/>
+                                <div className="flex-1 flex flex-col items-center justify-center text-slate-400">
+                                    <div className="relative mb-6">
+                                        <Users className="w-24 h-24 opacity-15"/>
                                         <div className="absolute inset-0 bg-slate-400/5 blur-3xl rounded-full" />
                                     </div>
-                                    <p className="text-sm font-black uppercase tracking-[0.4em] opacity-30 italic">Closed for Business</p>
+                                    <p className="text-sm font-black uppercase tracking-[0.4em] opacity-40 italic mb-4">Closed for Business</p>
+                                    <div className="flex flex-wrap justify-center gap-2 text-[10px] font-black uppercase tracking-wider">
+                                        <span className="px-3 py-1 rounded-full bg-slate-800 border border-slate-700">
+                                            Stock Ready: {gameState.inventory.length}
+                                        </span>
+                                        {gameState.upgrades.bigger_store && (
+                                            <span className="px-3 py-1 rounded-full bg-blue-950/60 border border-blue-700/40 text-blue-300">Expansion Active</span>
+                                        )}
+                                        {gameState.upgrades.advertising && (
+                                            <span className="px-3 py-1 rounded-full bg-pink-950/60 border border-pink-700/40 text-pink-300">Marketing Active</span>
+                                        )}
+                                        {currentEvent?.type === 'festival' && (
+                                            <span className="px-3 py-1 rounded-full bg-purple-950/60 border border-purple-700/40 text-purple-300">Festival Crowd</span>
+                                        )}
+                                    </div>
                                 </div>
                             )}
                         </div>
@@ -1079,9 +1117,37 @@ export default function App() {
                                     </button>
                                 ))}
                             </div>
+                            <div className="grid grid-cols-4 gap-1.5 mb-3">
+                                {[
+                                    { label: '$50', val: '50' },
+                                    { label: '$100', val: '100' },
+                                    { label: 'Max', val: String(Math.max(0, actualMaxLoan - gameState.loanBalance)) },
+                                    { label: 'Pay All', val: String(Math.min(gameState.money, gameState.loanBalance)) },
+                                ].map(preset => (
+                                    <button
+                                        key={preset.label}
+                                        onClick={() => setBankInput(preset.val === '0' ? '' : preset.val)}
+                                        className="py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-[10px] font-black uppercase tracking-wider text-cyan-300 border border-slate-700 transition-colors"
+                                    >
+                                        {preset.label}
+                                    </button>
+                                ))}
+                            </div>
                             <div className="grid grid-cols-2 gap-3">
-                                <button onClick={() => handleBankAction('borrow')} className="bg-emerald-600 hover:bg-emerald-500 text-white py-4 rounded-2xl font-black text-xs shadow-xl uppercase tracking-widest active:scale-95">BORROW</button>
-                                <button onClick={() => handleBankAction('repay')} className="bg-indigo-600 hover:bg-indigo-500 text-white py-4 rounded-2xl font-black text-xs shadow-xl uppercase tracking-widest active:scale-95">REPAY</button>
+                                <button
+                                    disabled={animatingSales || !(parseInt(bankInput, 10) > 0) || parseInt(bankInput, 10) > actualMaxLoan - gameState.loanBalance}
+                                    onClick={() => handleBankAction('borrow')}
+                                    className="bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-600 disabled:cursor-not-allowed text-white py-4 rounded-2xl font-black text-xs shadow-xl uppercase tracking-widest active:scale-95"
+                                >
+                                    BORROW
+                                </button>
+                                <button
+                                    disabled={animatingSales || !(parseInt(bankInput, 10) > 0) || gameState.loanBalance <= 0 || parseInt(bankInput, 10) > gameState.money}
+                                    onClick={() => handleBankAction('repay')}
+                                    className="bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-600 disabled:cursor-not-allowed text-white py-4 rounded-2xl font-black text-xs shadow-xl uppercase tracking-widest active:scale-95"
+                                >
+                                    REPAY
+                                </button>
                             </div>
                         </div>
 
@@ -1172,7 +1238,7 @@ export default function App() {
                                         ))}
                                     </div>
                                     <div className="text-[11px] text-red-600 font-black uppercase tracking-widest shrink-0">
-                                        RAID RISK: {gameState.blackMarketHeat * 20}%
+                                        RAID RISK: {Math.min(100, gameState.blackMarketHeat * 20)}%
                                     </div>
                                 </div>
 
@@ -1205,8 +1271,8 @@ export default function App() {
             </div>
         </div>
 
-        {/* SIDEBAR - Fixed height for stability */}
-        <div className="lg:w-1/4 flex flex-col gap-6 overflow-hidden h-[calc(100vh-140px)]">
+        {/* SIDEBAR - Fixed height on desktop, natural flow on mobile */}
+        <div className="lg:w-1/4 flex flex-col gap-6 lg:overflow-hidden lg:h-[calc(100vh-140px)]">
             <div className="flex-[3] flex flex-col overflow-hidden min-h-0">
                 {renderInventory()}
             </div>
