@@ -1,5 +1,15 @@
-  import React, { useState, useEffect, useRef } from 'react';
-import { isUpgradeAffordable } from './src/gameRules.js';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  calculateHardModeWealthTax,
+  clampBlackMarketHeat,
+  getCustomerCount,
+  getDailyRent,
+  getDeliveryDelayMaxQuantity,
+  getEffectiveSellPrice,
+  getMaxLoan,
+  isUpgradeAffordable,
+  resolvePoliceRaid,
+} from './src/gameRules.js';
 import {
   ShoppingBag, TrendingUp, DollarSign, AlertTriangle, ShieldAlert,
   Truck, Users, Briefcase, Zap, Lock, RefreshCw, Award, ChevronRight,
@@ -78,11 +88,24 @@ export default function App() {
   const [lastSpending, setLastSpending] = useState(null);
   const earningsTimeoutRef = useRef(null);
   const spendingTimeoutRef = useRef(null);
+  const activeRunIdRef = useRef(0);
 
   const activityEndRef = useRef(null);
   const salesEndRef = useRef(null);
 
+  useEffect(() => {
+    return () => {
+      if (earningsTimeoutRef.current) clearTimeout(earningsTimeoutRef.current);
+      if (spendingTimeoutRef.current) clearTimeout(spendingTimeoutRef.current);
+    };
+  }, []);
+
   const startGame = (difficulty) => {
+    activeRunIdRef.current += 1;
+    if (earningsTimeoutRef.current) clearTimeout(earningsTimeoutRef.current);
+    if (spendingTimeoutRef.current) clearTimeout(spendingTimeoutRef.current);
+    setAnimatingSales(false);
+    setSalesProgress([]);
     let config = {};
     if (difficulty === 'easy') {
       config = { money: 200, reputation: 65, baseRent: 8, buyMod: 0.75, sellMod: 1.05, upgradeMod: 0.8, winGoal: 800, volatility: 0.08, interestRate: 0.10 };
@@ -153,7 +176,13 @@ export default function App() {
   }, [gameState?.sessionsToday, animatingSales]);
 
   const buyItem = (key, type, quantity) => {
-    if (!gameState) return;
+    if (!gameState || animatingSales) return;
+
+    const maxQty = getDeliveryDelayMaxQuantity(currentEvent?.type);
+    if (type !== 'illegal' && quantity > maxQty) {
+      addLog(`Supply chain delay: max ${maxQty} items per order today.`, 'ops', 'warn');
+      return;
+    }
 
     let itemData;
     if (type === 'basic') itemData = BASE_ITEMS[key];
@@ -187,7 +216,7 @@ export default function App() {
       let deals = prev.blackMarketDeals;
 
       if (type === 'illegal') {
-        heat += Math.floor(itemData.risk * quantity * 2);
+        heat = clampBlackMarketHeat(heat + Math.max(1, Math.floor(itemData.risk * quantity * 2)));
         deals += 1;
       }
 
@@ -199,6 +228,10 @@ export default function App() {
       if (deals >= 10 && !newAchievements.black_market_king) {
         newAchievements.black_market_king = true;
         addLog("🏆 ACHIEVEMENT: Underground King!", 'system', 'gold');
+      }
+      if (prev.inventory.length + newItems.length >= 50 && !newAchievements.hoarder) {
+        newAchievements.hoarder = true;
+        addLog("🏆 ACHIEVEMENT: Hoarder!", 'system', 'gold');
       }
 
       const newPrices = { ...prev.marketPrices };
@@ -222,6 +255,7 @@ export default function App() {
   };
 
   const buyUpgrade = (key) => {
+    if (!gameState || animatingSales) return;
     const upgrade = UPGRADES_LIST[key];
     const cost = Math.floor(upgrade.cost * gameState.upgradeMod);
 
@@ -239,14 +273,14 @@ export default function App() {
   };
 
   const handleBankAction = (action) => {
+    if (!gameState || animatingSales) return;
     const amount = parseInt(bankInput);
     if (!amount || amount <= 0) {
         addLog("Please enter a valid amount on the keypad.", "system", "error");
         return;
     }
 
-    let maxLoan = gameState.difficulty === 'hard' ? 150 : 500;
-    if (gameState.upgrades.vip_banking) maxLoan += 500;
+    const maxLoan = getMaxLoan(gameState.difficulty, gameState.upgrades.vip_banking);
 
     if (action === 'borrow') {
         const available = maxLoan - gameState.loanBalance;
@@ -310,6 +344,7 @@ export default function App() {
   }
 
   const startSalesSession = async () => {
+    if (!gameState || animatingSales) return;
     if (gameState.inventory.length === 0) {
       addLog("Inventory empty! Cannot open store.", 'ops', 'error');
       return;
@@ -319,20 +354,23 @@ export default function App() {
       return;
     }
 
+    const runId = activeRunIdRef.current;
     setAnimatingSales(true);
     setSalesProgress([]);
     
     if (earningsTimeoutRef.current) clearTimeout(earningsTimeoutRef.current);
     setLastEarnings(null);
 
-    let baseCust = Math.floor(Math.random() * 6) + 4;
-    if (gameState.difficulty === 'easy') baseCust += 3;
-    if (gameState.difficulty === 'hard') baseCust -= 1;
-    if (gameState.upgrades.bigger_store) baseCust += 4;
-    if (gameState.upgrades.advertising) baseCust += Math.floor(Math.random() * 5) + 2;
-
-    const tierMult = gameState.reputation >= 90 ? 1.2 : (gameState.reputation >= 75 ? 1.1 : 1.0);
-    const totalCustomers = Math.floor(baseCust * tierMult);
+    const baseCustomers = Math.floor(Math.random() * 6) + 4;
+    const advertisingBonus = gameState.upgrades.advertising ? Math.floor(Math.random() * 5) + 2 : 0;
+    const totalCustomers = getCustomerCount({
+      baseCustomers,
+      difficulty: gameState.difficulty,
+      hasBiggerStore: gameState.upgrades.bigger_store,
+      advertisingBonus,
+      reputation: gameState.reputation,
+      eventType: currentEvent?.type,
+    });
 
     const customerTypes = [
       { name: 'Bargain Hunter', sensitivity: 0.3, type: 'cheap', icon: '📉' },
@@ -350,6 +388,9 @@ export default function App() {
 
     for (let i = 0; i < totalCustomers; i++) {
       await new Promise(r => setTimeout(r, 400));
+      if (activeRunIdRef.current !== runId) {
+        return;
+      }
 
       if (currentInventory.length === 0) {
         setSalesProgress(prev => [...prev, { text: "🚫 SOLD OUT!", color: "text-red-500" }]);
@@ -376,8 +417,7 @@ export default function App() {
       const bought = Math.random() < chance;
 
       if (bought) {
-        let price = Math.floor(itemData.sell * gameState.sellMod);
-        if (gameState.upgrades.express_delivery) price = Math.floor(price * 1.25);
+        const price = getEffectiveSellPrice(itemData.sell, gameState.sellMod, gameState.upgrades.express_delivery);
 
         earned += price;
         salesCount++;
@@ -434,20 +474,27 @@ export default function App() {
   };
 
   const nextDay = () => {
-    if (!gameState) return;
+    if (!gameState || animatingSales) return;
     if (gameState.gameOver || gameState.gameWon) return;
 
     let {
         day, money, loanBalance, inventory, upgrades,
-        baseRent, marketPrices, blackMarketHeat, timesRaided, achievements,
-        difficulty, winGoal, interestRate
+        baseRent, marketPrices, blackMarketHeat, timesRaided,
+        reputation, difficulty, winGoal, interestRate
     } = gameState;
+    const achievements = { ...gameState.achievements };
 
     // Rent processing
-    let rent = baseRent;
-    if (upgrades.efficient_lighting) rent = Math.floor(rent * 0.6);
+    const rent = getDailyRent(baseRent, upgrades.efficient_lighting);
     money -= rent;
     addLog(`Rent paid: -${formatMoney(rent)}`, 'finance', 'error');
+
+    // Hard mode wealth tax
+    const wealthTax = calculateHardModeWealthTax(difficulty, money);
+    if (wealthTax > 0) {
+        money -= wealthTax;
+        addLog(`Wealth tax paid: -${formatMoney(wealthTax)}`, 'finance', 'warn');
+    }
 
     // Loan interest
     if (loanBalance > 0) {
@@ -479,25 +526,36 @@ export default function App() {
         blackMarketHeat = Math.max(0, blackMarketHeat - 1);
     }
 
-    if (blackMarketHeat >= 4 && Math.random() < 0.4) {
-        const illegalItems = inventory.filter(i => i.illegal);
-        if (illegalItems.length > 0) {
-            const fine = illegalItems.length * 50;
-            money -= fine;
-            inventory = inventory.filter(i => !i.illegal);
-            gameState.reputation = Math.max(0, gameState.reputation - 15);
-            timesRaided++;
-            addLog(`🚨 POLICE RAID: -${formatMoney(fine)} fine!`, 'finance', 'error');
-            setCurrentEvent({ type: 'raid', icon: '🚨', message: 'Police Raid!', color: 'bg-red-900/30 border-red-500' });
-        } else {
-            addLog(`🚨 Police raid survived!`, 'ops', 'success');
+    const raidResult = resolvePoliceRaid({
+        blackMarketHeat,
+        randomValue: Math.random(),
+        inventory,
+        hasSecurity: upgrades.security,
+        reputation,
+        money,
+    });
+
+    if (raidResult.raided) {
+        money = raidResult.money;
+        reputation = raidResult.reputation;
+        inventory = raidResult.inventory;
+        blackMarketHeat = raidResult.blackMarketHeat;
+
+        if (raidResult.repelled) {
+            const msg = upgrades.security
+                ? '🛡️ Security system repelled a police raid!'
+                : '🚨 Police raid survived!';
+            addLog(msg, 'ops', 'success');
             if (!achievements.survive_raid) {
                 achievements.survive_raid = true;
                 addLog("🏆 ACHIEVEMENT: Slippery!", 'system', 'gold');
             }
             setCurrentEvent({ type: 'raid_safe', icon: '🔒', message: 'Raid Avoided!', color: 'bg-green-900/30 border-green-500' });
+        } else {
+            timesRaided++;
+            addLog(`🚨 POLICE RAID: -${formatMoney(raidResult.fine)} fine!`, 'finance', 'error');
+            setCurrentEvent({ type: 'raid', icon: '🚨', message: 'Police Raid!', color: 'bg-red-900/30 border-red-500' });
         }
-        blackMarketHeat = 0;
     } else {
         const roll = Math.random();
         if (roll < 0.15) {
@@ -519,7 +577,7 @@ export default function App() {
                 addLog(`📉 Market crash! Wholesale prices plummeted.`, 'ops', 'warn');
                 setCurrentEvent({ type: 'crash', icon: '📉', message: 'Market Crash!', color: 'bg-blue-900/30 border-blue-500' });
             } else if (ev === 'delivery_delay') {
-                addLog(`🚛 Supply chain delays: Expect lower stock availability.`, 'ops', 'warn');
+                addLog(`🚛 Supply chain delays: Max 2 items per order today.`, 'ops', 'warn');
                 setCurrentEvent({ type: 'delay', icon: '🚛', message: 'Delivery Delays', color: 'bg-yellow-900/30 border-yellow-500' });
             }
         } else {
@@ -555,6 +613,7 @@ export default function App() {
         money,
         loanBalance,
         inventory,
+        reputation,
         marketPrices: newPrices,
         blackMarketHeat,
         timesRaided,
